@@ -173,7 +173,10 @@ public:
                                    VideoCore::Surface::PixelFormat src_format) const noexcept;
 
     bool CanAccelerateImageUpload(Image& image) const noexcept;
-    bool CanUploadMSAA() const noexcept { return false; }
+    /// Color MSAA uploads go through a flat scratch image plus the FlatToMsaa shader copy
+    /// (Image::UploadMemoryImpl), like Vulkan's scratch-image path. Depth-stencil MSAA
+    /// uploads are still dropped there (CanTransfer refuses them).
+    bool CanUploadMSAA() const noexcept { return true; }
     /// Images flagged AcceleratedUpload: map holds the guest's swizzled blocks, which a compute
     /// shader decodes (ASTC) or unswizzles (Image::IsGpuUnswizzled).
     void AccelerateImageUpload(Image& image, const StagingBufferRef& map,

@@ -107,6 +107,7 @@ constexpr u32 PlaneTexelBytes(u32 plane) {
 
 inline bool logged_unsupported_transfer = false;
 inline bool logged_depth_stencil_transfer = false;
+inline bool logged_msaa_upload = false;
 inline bool logged_depth_stencil_unaligned = false;
 inline bool logged_depth_stencil_copy = false;
 inline bool logged_depth_stencil_upload = false;

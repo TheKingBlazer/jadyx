@@ -21,6 +21,7 @@
 #include "video_core/renderer_d3d12/d3d12_resource_utils.h"
 #include "video_core/renderer_d3d12/d3d12_scheduler.h"
 #include "video_core/surface.h"
+#include "video_core/texture_cache/samples_helper.h"
 
 // Uploads to and downloads from images through staging and guest buffers.
 
@@ -199,6 +200,49 @@ void Image::UploadMemory(ID3D12Resource* buffer, size_t base_offset,
 void Image::UploadMemoryImpl(ID3D12Resource* buffer, size_t base_offset, u8* mapped_at_base,
                              std::span<const BufferImageCopy> copies) {
     if (!CanTransfer() || copies.empty()) {
+        return;
+    }
+    if (info.num_samples > 1) {
+        // D3D12 cannot CopyTextureRegion into a multisampled resource, and the guest layout
+        // stores the samples expanded (info.size includes them). Upload into a flat scratch
+        // image of that expanded size, then expand into this image with the FlatToMsaa shader
+        // copy, mirroring Vulkan's scratch-image MSAA upload. Without this the generic cache
+        // dropped every CPU-written MSAA upload ("MSAA image uploads are not implemented"),
+        // leaving CPU-written multisampled targets (e.g. Kingdom Hearts HD 1.5+2.5) black.
+        if (format.converted || info.type != ImageType::e2D) {
+            WarnOnceLog(logged_msaa_upload,
+                     "multisampled upload of {} ({} samples) skipped: converted or non-2D",
+                     info.format, info.num_samples);
+            return;
+        }
+        VideoCommon::ImageInfo flat_info = info;
+        flat_info.num_samples = 1;
+        auto flat = std::make_unique<Image>(*runtime, flat_info, gpu_addr, cpu_addr);
+        if (!flat->Handle()) {
+            WarnOnceLog(logged_msaa_upload, "multisampled upload scratch image failed");
+            return;
+        }
+        flat->UploadMemoryImpl(buffer, base_offset, mapped_at_base, copies);
+        const auto [samples_x, samples_y] =
+            VideoCommon::SamplesLog2(static_cast<int>(info.num_samples));
+        std::vector<VideoCommon::ImageCopy> image_copies;
+        image_copies.reserve(copies.size());
+        for (const BufferImageCopy& copy : copies) {
+            image_copies.push_back(VideoCommon::ImageCopy{
+                .src_subresource = copy.image_subresource,
+                .dst_subresource = copy.image_subresource,
+                // The scratch holds the expanded layout: source offsets/extents are in
+                // expanded texels, destination ones in host (per-sample) pixels.
+                .src_offset = copy.image_offset,
+                .dst_offset = {copy.image_offset.x >> samples_x,
+                               copy.image_offset.y >> samples_y, copy.image_offset.z},
+                .extent = {std::max(1U, copy.image_extent.width >> samples_x),
+                           std::max(1U, copy.image_extent.height >> samples_y),
+                           copy.image_extent.depth},
+            });
+        }
+        runtime->CopyImageMSAA(*this, *flat, image_copies);
+        // ~Image defers the scratch resource release until the recorded copy is done.
         return;
     }
     VideoCore::Perf::Add(VideoCore::Perf::Counter::TextureUploads, 1);
