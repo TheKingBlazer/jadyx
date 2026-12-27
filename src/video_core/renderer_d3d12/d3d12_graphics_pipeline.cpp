@@ -1318,6 +1318,42 @@ void GraphicsPipeline::Configure(bool is_indexed, const PipelineBindContext& con
     }
     lap.Lap(VideoCore::Perf::Counter::DrawTargetsNs);
     const Framebuffer* const framebuffer = texture_cache.GetFramebuffer();
+    // KH probe round 4: the presented flat is all zeros and no MSAA sampling or Fermi2D blit
+    // was ever logged, so log the actual render targets: every RT0 change (the per-frame
+    // chain) plus a full snapshot (RT + every sampled image, replay included) every 20000
+    // draws, with a readback of RT0 on snapshots. This says which surface each draw writes,
+    // which it reads, and whether the written surface holds pixels before the draw.
+    const u64 kh_draw =
+        TextureDetail::kh_probe_draws.fetch_add(1, std::memory_order_relaxed) + 1;
+    const bool kh_snapshot = kh_draw <= 16 || kh_draw % 20000 == 0;
+    if (framebuffer) {
+        const Image* const rt = framebuffer->ColorImage(0);
+        const Image* const depth = framebuffer->DepthImage();
+        const u64 rt_gpu = rt ? rt->gpu_addr : 0;
+        const bool rt_changed =
+            TextureDetail::kh_probe_last_rt.exchange(rt_gpu, std::memory_order_relaxed) != rt_gpu;
+        if (kh_snapshot ||
+            (rt_changed &&
+             TextureDetail::kh_probe_rt_changes_left.fetch_sub(1, std::memory_order_relaxed) >
+                 0)) {
+            LOG_INFO(Render,
+                     "KH probe draw #{} snapshot {} rt0 {} {}x{} samples {} fmt {} gpu {:x} "
+                     "fb_samples {} fb_extent {}x{} missing {:x} on_copy {} depth {} {}x{} "
+                     "samples {} fmt {} gpu {:x}",
+                     kh_draw, kh_snapshot, rt != nullptr, rt ? rt->info.size.width : 0,
+                     rt ? rt->info.size.height : 0, rt ? rt->info.num_samples : 0,
+                     rt ? static_cast<u32>(rt->info.format) : 0, rt_gpu, framebuffer->Samples(),
+                     framebuffer->Extent().width, framebuffer->Extent().height,
+                     framebuffer->MissingColorMask(), framebuffer->ColorOnCopy(0),
+                     depth != nullptr, depth ? depth->info.size.width : 0,
+                     depth ? depth->info.size.height : 0, depth ? depth->info.num_samples : 0,
+                     depth ? static_cast<u32>(depth->info.format) : 0,
+                     depth ? depth->gpu_addr : 0);
+        }
+        if (kh_snapshot && kh_draw > 16 && rt) {
+            const_cast<Image*>(rt)->ProbePixels("rt0-before-draw");
+        }
+    }
     const auto& dynamic = key.state.dynamic_state;
     const bool writable_depth =
         (dynamic.depth_test_enable != 0 && dynamic.depth_write_enable != 0) ||
@@ -1388,6 +1424,22 @@ void GraphicsPipeline::Configure(bool is_indexed, const PipelineBindContext& con
             for (u32 index = 0; index < desc.count; ++index, ++texture_binding) {
                 const VideoCommon::ImageViewId view_id = (views_it++)->id;
                 if (replaying) {
+                    if (kh_snapshot) {
+                        const ImageView& replay_view = texture_cache.GetImageView(view_id);
+                        Image* const source = replay_view.SourceImage();
+                        LOG_INFO(Render,
+                                 "KH probe draw #{} samples(replay) stage {} binding {} "
+                                 "desc_ms {} desc_type {} image {} {}x{} samples {} fmt {} "
+                                 "gpu {:x} srv [{}]",
+                                 kh_draw, stage, texture_binding, desc.is_multisample,
+                                 static_cast<u32>(desc.type), source != nullptr,
+                                 source ? source->info.size.width : 0,
+                                 source ? source->info.size.height : 0,
+                                 source ? source->info.num_samples : 0,
+                                 source ? static_cast<u32>(source->info.format) : 0,
+                                 source ? source->gpu_addr : 0,
+                                 replay_view.DescribeSrv(desc.type));
+                    }
                     const size_t t = texture_index++;
                     if (texture_replay->prepare[t] != 0) {
                         texture_cache.GetImageView(view_id).PrepareRead(desc.type);
@@ -1419,6 +1471,22 @@ void GraphicsPipeline::Configure(bool is_indexed, const PipelineBindContext& con
                 // the shader descriptor itself is multisample (desc_ms) decides if the bound
                 // TEXTURE2DMS SRV matches the translated shader; the readbacks say whether the
                 // MSAA target holds the scene at all.
+                if (kh_snapshot) {
+                    Image* const source = image_view.SourceImage();
+                    LOG_INFO(Render,
+                             "KH probe draw #{} samples stage {} binding {} desc_ms {} "
+                             "desc_type {} image {} {}x{} samples {} fmt {} gpu {:x} srv [{}]",
+                             kh_draw, stage, texture_binding, desc.is_multisample,
+                             static_cast<u32>(desc.type), source != nullptr,
+                             source ? source->info.size.width : 0,
+                             source ? source->info.size.height : 0,
+                             source ? source->info.num_samples : 0,
+                             source ? static_cast<u32>(source->info.format) : 0,
+                             source ? source->gpu_addr : 0, image_view.DescribeSrv(desc.type));
+                    if (kh_draw > 16 && source && source->info.size.width >= 1920) {
+                        source->ProbePixels("sampled-large");
+                    }
+                }
                 if (Image* const source = image_view.SourceImage();
                     source && source->info.num_samples > 1) {
                     const u64 seen = TextureDetail::kh_probe_msaa_samples.fetch_add(

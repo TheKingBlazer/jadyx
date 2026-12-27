@@ -158,6 +158,9 @@ inline std::atomic<int> stencil_blit_verify{0}; ///< depth-stencil blits left to
 inline std::atomic<u64> kh_probe_msaa_samples{0}; ///< guest draws sampling a multisampled image
 inline std::atomic<u64> kh_probe_presents{0};     ///< AccelerateDisplay calls with an image
 inline std::atomic<int> kh_probe_blits_left{24};  ///< Fermi2D blits left to log
+inline std::atomic<u64> kh_probe_draws{0};        ///< guest draws configured (round 4)
+inline std::atomic<u64> kh_probe_last_rt{0};      ///< last RT0 gpu_addr logged (round 4)
+inline std::atomic<int> kh_probe_rt_changes_left{64}; ///< RT0 changes left to log (round 4)
 inline std::atomic<bool> force_min_max_filter{false};
 inline std::atomic<bool> skip_min_max_filter{false};
 inline std::atomic<bool> emulate_min_max_filter{false};
