@@ -286,16 +286,27 @@ jobs:
           PACKAGE_VERSION: ${{ inputs.package_version }}
         run: |
           $ErrorActionPreference = "Stop"
-          # Every package carries the project's certificate, so the console updates in place.
-          if (-not $env:JADYX_PFX_BASE64 -or -not $env:JADYX_PFX_PASSWORD) {
-              throw "The JADYX_PFX_BASE64 / JADYX_PFX_PASSWORD secrets are not set"
-          }
+          # Fork test build: package as Canary (identity Jadyx.Canary, installs next to the
+          # release app) and, without the project's signing secrets, mint a throwaway
+          # self-signed CN=JadyxDev certificate on the runner. The .cer in the artifact is
+          # what the console must trust for this package.
           $pfx = Join-Path $env:RUNNER_TEMP "jadyx.pfx"
-          # A secret piped in from PowerShell can carry a BOM or line breaks; keep only base64.
-          $base64 = $env:JADYX_PFX_BASE64 -replace '[^A-Za-z0-9+/=]', ''
-          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($base64))
+          if ($env:JADYX_PFX_BASE64 -and $env:JADYX_PFX_PASSWORD) {
+              # A secret piped in from PowerShell can carry a BOM or line breaks; keep only base64.
+              $base64 = $env:JADYX_PFX_BASE64 -replace '[^A-Za-z0-9+/=]', ''
+              [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($base64))
+          } else {
+              $env:JADYX_PFX_PASSWORD = [Guid]::NewGuid().ToString("N")
+              $cert = New-SelfSignedCertificate -Type Custom -Subject "CN=JadyxDev" `
+                  -KeyUsage DigitalSignature -FriendlyName "Jadyx Canary test" `
+                  -CertStoreLocation "Cert:\CurrentUser\My" `
+                  -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3", "2.5.29.19={text}")
+              Export-PfxCertificate -Cert $cert -FilePath $pfx `
+                  -Password (ConvertTo-SecureString $env:JADYX_PFX_PASSWORD -AsPlainText -Force) | Out-Null
+          }
           $params = @{
               Release     = $true
+              Canary      = $true
               PfxPath     = $pfx
               SpirvToDxil = Join-Path $env:RUNNER_TEMP "mesa\spirv_to_dxil.dll"
           }
