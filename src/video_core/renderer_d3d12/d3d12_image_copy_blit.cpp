@@ -1002,12 +1002,32 @@ bool TextureCacheRuntime::BlitImage(Framebuffer*, ImageView& dst, ImageView& src
     }
     TraceBlitImages(dst_image == src_image ? "2D blit within" : "2D blit", *dst_image, *src_image,
                     dst.format, src.format, dst_region, src_region);
+    // KH black-screen probe: does a Fermi2D blit (the MSAA resolve) ever run for this title,
+    // between which images, and does it report success?
+    const bool kh_probe_log =
+        kh_probe_blits_left.fetch_sub(1, std::memory_order_relaxed) > 0;
+    if (kh_probe_log) {
+        LOG_INFO(Render,
+                 "KH probe blit: src {}x{} samples {} fmt {} gpu {:x} region ({},{})-({},{}) -> "
+                 "dst {}x{} samples {} fmt {} gpu {:x} region ({},{})-({},{}) same_image {}",
+                 src_image->info.size.width, src_image->info.size.height,
+                 src_image->info.num_samples, src.format, src_image->gpu_addr, src_region.start.x,
+                 src_region.start.y, src_region.end.x, src_region.end.y,
+                 dst_image->info.size.width, dst_image->info.size.height,
+                 dst_image->info.num_samples, dst.format, dst_image->gpu_addr, dst_region.start.x,
+                 dst_region.start.y, dst_region.end.x, dst_region.end.y,
+                 dst_image == src_image);
+    }
     if (dst_image == src_image) {
         BlitWithinImage(dst, src, dst_region, src_region, filter);
         return false;
     }
     if (dst_image->info.num_samples > 1 || src_image->info.num_samples > 1) {
-        return BlitMultisample(dst, src, dst_region, src_region, filter);
+        const bool done = BlitMultisample(dst, src, dst_region, src_region, filter);
+        if (kh_probe_log) {
+            LOG_INFO(Render, "KH probe blit multisample result {}", done);
+        }
+        return done;
     }
     const SurfaceType src_type = VideoCore::Surface::GetFormatType(src.format);
     const SurfaceType dst_type = VideoCore::Surface::GetFormatType(dst.format);

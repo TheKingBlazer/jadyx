@@ -53,6 +53,7 @@
 #include "video_core/renderer_d3d12/d3d12_shader_compiler.h"
 #include "video_core/renderer_d3d12/d3d12_stream_output.h"
 #include "video_core/renderer_d3d12/d3d12_texture_cache.h"
+#include "video_core/renderer_d3d12/d3d12_texture_cache_internal.h"
 #include "video_core/renderer_d3d12/diagnostics/d3d12_pipeline_diagnostics.h"
 #include "video_core/shader_notify.h"
 #include "video_core/surface.h"
@@ -1414,6 +1415,30 @@ void GraphicsPipeline::Configure(bool is_indexed, const PipelineBindContext& con
                     handle = image_view.Handle(desc.type);
                 }
                 queue.AddCopy(handle);
+                // KH black-screen probe: a guest draw sampling a multisampled image. Whether
+                // the shader descriptor itself is multisample (desc_ms) decides if the bound
+                // TEXTURE2DMS SRV matches the translated shader; the readbacks say whether the
+                // MSAA target holds the scene at all.
+                if (Image* const source = image_view.SourceImage();
+                    source && source->info.num_samples > 1) {
+                    const u64 seen = TextureDetail::kh_probe_msaa_samples.fetch_add(
+                                         1, std::memory_order_relaxed) +
+                                     1;
+                    if (seen <= 8) {
+                        LOG_INFO(Render,
+                                 "KH probe guest samples MSAA #{}: stage {} binding {} "
+                                 "desc_ms {} desc_type {} image {}x{} samples {} guest_fmt {} "
+                                 "gpu {:x} srv [{}]",
+                                 seen, stage, texture_binding, desc.is_multisample,
+                                 static_cast<u32>(desc.type), source->info.size.width,
+                                 source->info.size.height, source->info.num_samples,
+                                 source->info.format, source->gpu_addr,
+                                 image_view.DescribeSrv(desc.type));
+                    }
+                    if (seen == 60 || seen == 600 || seen == 6000) {
+                        source->ProbePixels("msaa-sampled");
+                    }
+                }
                 if (recording) {
                     recorded_handles.push_back(handle);
                     recorded_prepare.push_back(image_view.NeedsPrepareRead(desc.type) ? 1 : 0);

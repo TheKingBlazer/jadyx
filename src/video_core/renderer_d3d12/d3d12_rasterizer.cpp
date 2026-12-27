@@ -1157,6 +1157,24 @@ std::optional<RasterizerD3D12::DisplayTexture> RasterizerD3D12::AccelerateDispla
     if (!image_view) {
         return std::nullopt;
     }
+    // KH black-screen probe: which image is presented, and whether it holds pixels (and alpha)
+    // at all. Readbacks are synchronous, so only a few, spaced over the session.
+    {
+        const u64 seen =
+            TextureDetail::kh_probe_presents.fetch_add(1, std::memory_order_relaxed) + 1;
+        Image* const source = image_view->SourceImage();
+        if (seen <= 4 && source) {
+            LOG_INFO(Render,
+                     "KH probe present #{}: fb {:x} image {}x{} samples {} guest_fmt {} "
+                     "gpu {:x} scaled {} srv [{}]",
+                     seen, framebuffer_addr, source->info.size.width, source->info.size.height,
+                     source->info.num_samples, source->info.format, source->gpu_addr, scaled,
+                     image_view->DescribeSrv(Shader::TextureType::Color2D));
+        }
+        if (source && (seen == 300 || seen == 1200 || seen == 3600)) {
+            source->ProbePixels("presented");
+        }
+    }
     image_view->TransitionImage(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     return DisplayTexture{
         .srv = image_view->Handle(Shader::TextureType::Color2D),

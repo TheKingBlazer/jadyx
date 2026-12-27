@@ -387,6 +387,9 @@ public:
                         std::span<const VideoCommon::BufferImageCopy> copies);
     void DownloadMemory(const StagingBufferRef& map,
                         std::span<const VideoCommon::BufferImageCopy> copies);
+    /// KH black-screen probe (temporary diagnostics): resolves (when multisampled) and reads
+    /// level 0 back synchronously, logging center/max/mean RGB and alpha range as "KH probe".
+    void ProbePixels(const char* what);
 
     [[nodiscard]] ID3D12Resource* Handle() const noexcept { return resource.Get(); }
     [[nodiscard]] u64 DiagnosticWriteVersion() const noexcept { return write_version; }

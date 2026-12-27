@@ -633,4 +633,104 @@ void Image::DownloadMemory(const StagingBufferRef& map, std::span<const BufferIm
     DownloadMemory(map.buffer, map.offset, copies);
 }
 
+void Image::ProbePixels(const char* what) {
+    if (!resource || !runtime) {
+        return;
+    }
+    const D3D12_RESOURCE_DESC desc = resource->GetDesc();
+    if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D) {
+        return;
+    }
+    // A multisampled image cannot be copied to a buffer: resolve it into a flat scratch first
+    // (hardware resolve, independent of the shader blit path under suspicion).
+    std::unique_ptr<Image> resolved;
+    Image* source = this;
+    if (desc.SampleDesc.Count > 1) {
+        VideoCommon::ImageInfo flat_info = info;
+        flat_info.num_samples = 1;
+        flat_info.size.width = static_cast<u32>(desc.Width);
+        flat_info.size.height = desc.Height;
+        resolved = std::make_unique<Image>(*runtime, flat_info, gpu_addr, cpu_addr);
+        if (!resolved->Handle()) {
+            LOG_INFO(Render, "KH probe {}: resolve scratch failed", what);
+            return;
+        }
+        Transition(D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
+        resolved->Transition(D3D12_RESOURCE_STATE_RESOLVE_DEST);
+        runtime->scheduler.CommandList()->ResolveSubresource(
+            resolved->Handle(), 0, resource.Get(), 0, format.view);
+        source = resolved.get();
+    }
+    const D3D12_RESOURCE_DESC source_desc = source->Handle()->GetDesc();
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+    u64 size = 0;
+    runtime->device.Get()->GetCopyableFootprints(&source_desc, 0, 1, 0, &footprint, nullptr,
+                                                 nullptr, &size);
+    StagingBufferRef buffer = runtime->DownloadStagingBuffer(size, true);
+    footprint.Offset = buffer.offset;
+    source->Transition(D3D12_RESOURCE_STATE_COPY_SOURCE);
+    const D3D12_TEXTURE_COPY_LOCATION copy_source{
+        .pResource = source->Handle(),
+        .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+        .SubresourceIndex = 0};
+    const D3D12_TEXTURE_COPY_LOCATION copy_dest{
+        .pResource = buffer.buffer,
+        .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        .PlacedFootprint = footprint};
+    runtime->scheduler.CommandList()->CopyTextureRegion(&copy_dest, 0, 0, 0, &copy_source,
+                                                        nullptr);
+    runtime->scheduler.Finish();
+
+    const u32 width = footprint.Footprint.Width;
+    const u32 height = footprint.Footprint.Height;
+    const u32 row_pitch = footprint.Footprint.RowPitch;
+    const std::span<const u8> data = buffer.mapped_span;
+    // Only the 4-byte color formats this probe targets get per-channel stats; anything else
+    // still reports whether any byte is nonzero.
+    const bool four_bytes = footprint.Footprint.Format == DXGI_FORMAT_R8G8B8A8_UNORM ||
+                            footprint.Footprint.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS ||
+                            footprint.Footprint.Format == DXGI_FORMAT_B8G8R8A8_UNORM ||
+                            footprint.Footprint.Format == DXGI_FORMAT_B8G8R8A8_TYPELESS;
+    u64 nonzero_bytes = 0;
+    for (const u8 byte : data.first(std::min<u64>(size, data.size()))) {
+        nonzero_bytes += byte != 0;
+    }
+    if (!four_bytes || width == 0 || height == 0) {
+        LOG_INFO(Render,
+                 "KH probe {}: {}x{} samples {} guest_fmt {} dxgi {} gpu {:x} nonzero_bytes {}",
+                 what, width, height, desc.SampleDesc.Count, info.format,
+                 static_cast<u32>(footprint.Footprint.Format), gpu_addr, nonzero_bytes);
+        return;
+    }
+    const auto texel = [&](u32 x, u32 y) -> const u8* {
+        return &data[static_cast<size_t>(y) * row_pitch + static_cast<size_t>(x) * 4];
+    };
+    const u8* const center = texel(width / 2, height / 2);
+    u32 max_rgb = 0;
+    u32 alpha_min = 255;
+    u32 alpha_max = 0;
+    u64 rgb_sum = 0;
+    u64 sampled = 0;
+    u64 nonzero_rgb = 0;
+    for (u32 y = 0; y < height; y += 8) {
+        for (u32 x = 0; x < width; x += 8) {
+            const u8* const px = texel(x, y);
+            const u32 rgb = static_cast<u32>(px[0]) + px[1] + px[2];
+            max_rgb = std::max(max_rgb, rgb);
+            alpha_min = std::min(alpha_min, static_cast<u32>(px[3]));
+            alpha_max = std::max(alpha_max, static_cast<u32>(px[3]));
+            rgb_sum += rgb;
+            ++sampled;
+            nonzero_rgb += rgb != 0;
+        }
+    }
+    LOG_INFO(Render,
+             "KH probe {}: {}x{} samples {} guest_fmt {} dxgi {} gpu {:x} center {},{},{},{} "
+             "max_rgb {} mean_rgb {} alpha {}..{} nonzero_rgb {}/{}",
+             what, width, height, desc.SampleDesc.Count, info.format,
+             static_cast<u32>(footprint.Footprint.Format), gpu_addr, center[0], center[1],
+             center[2], center[3], max_rgb, sampled ? rgb_sum / sampled : 0, alpha_min, alpha_max,
+             nonzero_rgb, sampled);
+}
+
 } // namespace D3D12

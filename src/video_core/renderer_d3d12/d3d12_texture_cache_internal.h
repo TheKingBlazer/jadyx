@@ -153,6 +153,11 @@ inline std::atomic<bool> astc_drop_top_level{false};
 inline std::atomic<int> gpu_astc_verify{0}; ///< GPU ASTC uploads left to check against the CPU
 inline std::atomic<bool> gpu_astc_sync{false};
 inline std::atomic<int> stencil_blit_verify{0}; ///< depth-stencil blits left to read back
+/// KH black-screen probe (temporary diagnostics): counters gating the "KH probe" logs and
+/// synchronous pixel readbacks in the graphics pipeline, rasterizer and blit paths.
+inline std::atomic<u64> kh_probe_msaa_samples{0}; ///< guest draws sampling a multisampled image
+inline std::atomic<u64> kh_probe_presents{0};     ///< AccelerateDisplay calls with an image
+inline std::atomic<int> kh_probe_blits_left{24};  ///< Fermi2D blits left to log
 inline std::atomic<bool> force_min_max_filter{false};
 inline std::atomic<bool> skip_min_max_filter{false};
 inline std::atomic<bool> emulate_min_max_filter{false};
