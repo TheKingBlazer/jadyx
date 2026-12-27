@@ -175,7 +175,8 @@ public:
     bool CanAccelerateImageUpload(Image& image) const noexcept;
     /// Color MSAA uploads go through a flat scratch image plus the FlatToMsaa shader copy
     /// (Image::UploadMemoryImpl), like Vulkan's scratch-image path. Depth-stencil MSAA
-    /// uploads are still dropped there (CanTransfer refuses them).
+    /// uploads take the same path: the flat scratch is split into its planes by the pack
+    /// shaders, then CopyImageMSAA expands depth and stencil into the multisampled image.
     bool CanUploadMSAA() const noexcept { return true; }
     /// Images flagged AcceleratedUpload: map holds the guest's swizzled blocks, which a compute
     /// shader decodes (ASTC) or unswizzles (Image::IsGpuUnswizzled).

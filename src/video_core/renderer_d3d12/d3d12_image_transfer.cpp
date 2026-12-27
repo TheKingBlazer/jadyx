@@ -199,7 +199,7 @@ void Image::UploadMemory(ID3D12Resource* buffer, size_t base_offset,
 
 void Image::UploadMemoryImpl(ID3D12Resource* buffer, size_t base_offset, u8* mapped_at_base,
                              std::span<const BufferImageCopy> copies) {
-    if (!CanTransfer() || copies.empty()) {
+    if (copies.empty()) {
         return;
     }
     if (info.num_samples > 1) {
@@ -209,11 +209,30 @@ void Image::UploadMemoryImpl(ID3D12Resource* buffer, size_t base_offset, u8* map
         // copy, mirroring Vulkan's scratch-image MSAA upload. Without this the generic cache
         // dropped every CPU-written MSAA upload ("MSAA image uploads are not implemented"),
         // leaving CPU-written multisampled targets (e.g. Kingdom Hearts HD 1.5+2.5) black.
-        if (format.converted || info.type != ImageType::e2D) {
+        // This branch runs before CanTransfer(): that gate still refuses multisampled
+        // depth-stencil for the download and reinterpretation paths, which copy whole
+        // subresources plane by plane, but the upload below handles it -- the flat scratch
+        // (one sample, same format) goes through UploadDepthStencil's pack shaders, and
+        // CopyImageMSAA's FlatToMsaaDepthStencil expands depth and stencil sample by sample.
+        // Kingdom Hearts CPU-initializes its 4x D24S8 target once before the first frame;
+        // dropping that left the depth/stencil tests failing everywhere (black, audio fine).
+        if (!resource || !format.supported || format.converted || info.type != ImageType::e2D) {
             WarnOnceLog(logged_msaa_upload,
-                     "multisampled upload of {} ({} samples) skipped: converted or non-2D",
+                     "multisampled upload of {} ({} samples) skipped: unsupported, converted "
+                     "or non-2D",
                      info.format, info.num_samples);
             return;
+        }
+        if (IsDepthStencilPlanar()) {
+            const BlitImageHelper* const helper = runtime->blit_helper;
+            if (!helper || !helper->CanPackDepthStencil() ||
+                !GuestDepthStencilLayout(info.format)) {
+                WarnOnce(logged_depth_stencil_transfer,
+                         "depth-stencil ({}, {} samples) contents are not transferred: no pack "
+                         "shaders",
+                         info.format, info.num_samples);
+                return;
+            }
         }
         VideoCommon::ImageInfo flat_info = info;
         flat_info.num_samples = 1;
@@ -242,7 +261,16 @@ void Image::UploadMemoryImpl(ID3D12Resource* buffer, size_t base_offset, u8* map
             });
         }
         runtime->CopyImageMSAA(*this, *flat, image_copies);
+        if (IsDepthStencilPlanar() && !logged_msaa_depth_upload) {
+            logged_msaa_depth_upload = true;
+            LOG_INFO(Render, "D3D12: first multisampled depth-stencil upload ({} {} samples, "
+                             "{}x{}) expanded from a flat scratch image",
+                     info.format, info.num_samples, info.size.width, info.size.height);
+        }
         // ~Image defers the scratch resource release until the recorded copy is done.
+        return;
+    }
+    if (!CanTransfer()) {
         return;
     }
     VideoCore::Perf::Add(VideoCore::Perf::Counter::TextureUploads, 1);
