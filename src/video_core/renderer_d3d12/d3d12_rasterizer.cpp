@@ -34,6 +34,7 @@
 #include "video_core/renderer_d3d12/d3d12_rasterizer.h"
 #include "video_core/geometry_hunt.h"
 #include "video_core/renderer_d3d12/d3d12_scheduler.h"
+#include "video_core/renderer_d3d12/d3d12_texture_cache_internal.h"
 #include "video_core/renderer_d3d12/diagnostics/d3d12_compute_inputs.h"
 
 namespace D3D12 {
